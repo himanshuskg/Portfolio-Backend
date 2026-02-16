@@ -9,13 +9,12 @@
 
         // Skill tagging (Professional approach: Store as comma-separated or JSON string)
         public string TechStack { get; set; } = string.Empty;
-
         public string? GitHubUrl { get; set; }
         public string? LiveDemoUrl { get; set; } // See handling below
 
         // Metadata
         public string? ImagePath { get; set; } // Path to a screenshot
-        public bool IsFeatured { get; set; }   // To highlight your best work
+        public bool IsFeatured { get; set; }   
         public DateTime CreatedOn { get; set; } = DateTime.UtcNow;
     }
 }

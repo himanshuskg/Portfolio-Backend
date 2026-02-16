@@ -480,7 +480,15 @@ $RECYCLE.BIN/
 
 # Vim temporary swap files
 *.swp
-# Cosmos Portfolio Specifics
-/logs/
-*.db
+# --- .NET Build Output ---
+[Bb]in/
+[Oo]bj/
+
+# --- Secrets & Configs ---
+appsettings.json
+appsettings.Development.json
 secrets.json
+
+# --- SQLite & Logs ---
+/logs/
+*.db*

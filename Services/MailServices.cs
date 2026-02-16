@@ -34,9 +34,7 @@ namespace Portfolio.Api.Services
                 <p>This code will expire in 5 minutes.</p>",
                 IsBodyHtml = true,
             };
-
-            // Using your "Plus" trick for better tracking
-            mailMessage.To.Add("dev.himanshusahu+auth@gmail.com");
+            mailMessage.To.Add(_settings.RecieverEmail);
 
             await client.SendMailAsync(mailMessage);
         }
