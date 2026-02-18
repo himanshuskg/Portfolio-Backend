@@ -5,7 +5,8 @@ using Portfolio.Api.Configurations;
 using Portfolio.Api.Data;
 using Portfolio.Api.Handlers;
 using Portfolio.Api.Models;
-using Portfolio.Api.Services;
+using Portfolio.Api.Services.Implementation;
+using Portfolio.Api.Services.Interfaces;
 using Serilog;
 using System.Text;
 
@@ -33,9 +34,9 @@ builder.Services.AddSwaggerGen();
 
 // 3. Security Settings & DI
 builder.Services.Configure<SmtpSettings>(builder.Configuration.GetSection("SmtpSettings"));
-builder.Services.Configure<SecuritySettings>(builder.Configuration.GetSection("Security"));
+builder.Services.Configure<SecuritySettings>(builder.Configuration.GetSection("SecuritySettings"));
 
-var securitySettings = builder.Configuration.GetSection("Security").Get<SecuritySettings>();
+var securitySettings = builder.Configuration.GetSection("SecuritySettings").Get<SecuritySettings>();
 
 // 4. Authentication (JWT)
 builder.Services.AddAuthentication(options => {
@@ -50,10 +51,11 @@ builder.Services.AddAuthentication(options => {
         ValidateIssuerSigningKey = true,
         ValidIssuer = securitySettings.Issuer,
         ValidAudience = securitySettings.Audience,
-        IssuerSigningKey = new SymmetricSecurityKey(Encoding.UTF8.GetBytes(securitySettings.JwtKey))
+        IssuerSigningKey = new SymmetricSecurityKey(Encoding.UTF8.GetBytes(securitySettings.JwtKey)),
+        ClockSkew = TimeSpan.Zero
     };
-});
-
+}); 
+builder.Services.AddAuthorization();
 // 5. CORS Policy (Crucial for Decoupled Apps)
 builder.Services.AddCors(options => {
     options.AddPolicy("DevPolicy", policy => {
@@ -64,7 +66,7 @@ builder.Services.AddCors(options => {
               .WithExposedHeaders("X-HMAC-Signature");
     });
 });
-
+builder.Services.AddScoped<IAuthService, AuthService>();
 builder.Services.AddScoped<SecurityService>();
 builder.Services.AddScoped<MailService>();
 builder.Services.AddExceptionHandler<GlobalExceptionHandler>();
@@ -96,7 +98,8 @@ using (var scope = app.Services.CreateScope())
 {
     var services = scope.ServiceProvider;
     var context = services.GetRequiredService<AppDbContext>();
-    SeedData(context);
+    string adminEmail = securitySettings.RecieverEmail;
+    await DbSeeder.SeedDataAsync(context, adminEmail);
 }
 
 try
@@ -111,20 +114,4 @@ catch (Exception ex)
 finally
 {
     Log.CloseAndFlush();
-}
-
-// Seeding Method
-void SeedData(AppDbContext context)
-{
-    if (!context.Projects.Any())
-    {
-        context.Projects.Add(new Project
-        {
-            Title = "Cosmos Tracker",
-            ShortDescription = "A .NET tool for space enthusiasts.",
-            TechStack = ".NET, SQL Server, React",
-            GitHubUrl = "https://github.com/Himanshuskg/"
-        });
-        context.SaveChanges();
-    }
 }

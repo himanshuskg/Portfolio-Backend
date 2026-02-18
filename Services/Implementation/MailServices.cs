@@ -3,29 +3,31 @@ using Portfolio.Api.Configurations;
 using System.Net;
 using System.Net.Mail;
 
-namespace Portfolio.Api.Services
+namespace Portfolio.Api.Services.Implementation
 {
     public class MailService
     {
-        private readonly SmtpSettings _settings;
+        private readonly SmtpSettings _smtpSettings;
+        private readonly SecuritySettings _securitySettings;
 
-        public MailService(IOptions<SmtpSettings> options)
+        public MailService(IOptions<SmtpSettings> optionsSmtp, IOptions<SecuritySettings> optionsSecurity )
         {
-            _settings = options.Value;
+            _smtpSettings = optionsSmtp.Value;
+            _securitySettings = optionsSecurity.Value;
         }
 
         public async Task SendOtpEmailAsync(string otp)
         {
-            using var client = new SmtpClient(_settings.Server)
+            using var client = new SmtpClient(_smtpSettings.Server)
             {
-                Port = _settings.Port,
-                Credentials = new NetworkCredential(_settings.SenderEmail, _settings.AppPassword),
+                Port = _smtpSettings.Port,
+                Credentials = new NetworkCredential(_smtpSettings.SenderEmail, _smtpSettings.AppPassword),
                 EnableSsl = true,
             };
 
             var mailMessage = new MailMessage
             {
-                From = new MailAddress(_settings.SenderEmail, "Cosmos Portfolio Admin"),
+                From = new MailAddress(_smtpSettings.SenderEmail, "Cosmos Portfolio Admin"),
                 Subject = "Your Security Access Code",
                 Body = $@"
                 <h3>Security Verification</h3>
@@ -34,7 +36,7 @@ namespace Portfolio.Api.Services
                 <p>This code will expire in 5 minutes.</p>",
                 IsBodyHtml = true,
             };
-            mailMessage.To.Add(_settings.RecieverEmail);
+            mailMessage.To.Add(_securitySettings.RecieverEmail);
 
             await client.SendMailAsync(mailMessage);
         }

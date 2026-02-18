@@ -1,6 +1,5 @@
 ﻿using Microsoft.AspNetCore.Mvc;
-using Microsoft.Extensions.Caching.Memory;
-using Portfolio.Api.Services;
+using Portfolio.Api.Services.Interfaces;
 
 namespace Portfolio.Api.Controllers
 {
@@ -8,48 +7,51 @@ namespace Portfolio.Api.Controllers
     [Route("api/auth")]
     public class AuthController : ControllerBase
     {
-        private readonly SecurityService _security;
-        private readonly MailService _mail;
-        private readonly IMemoryCache _cache;
+        private readonly IAuthService _auth;
 
-        public AuthController(SecurityService security, MailService mail, IMemoryCache cache)
+        public AuthController(IAuthService auth)
         {
-            _security = security;
-            _mail = mail;
-            _cache = cache;
+            _auth = auth;
         }
 
-        // STAGE 1: The Challenge
-        // React sends an HMAC signature of the word "login" + timestamp
         [HttpPost("login")]
-        public async Task<IActionResult> Login([FromHeader(Name = "X-HMAC-Signature")] string signature, [FromBody] string payload)
+        public async Task<IActionResult> Login([FromHeader(Name = "X-HMAC-Signature")] string signature,[FromBody] LoginRequest request)
         {
-            // Verify HMAC
-            if (!_security.VerifyHmacSignature(payload, signature))
-                return Unauthorized("Invalid HMAC Handshake");
+            // The service handles HMAC, DB verification, OTP generation, and Email sending.
+            var success = await _auth.InitiateLoginAsync(request.Username, request.Password, signature);
 
-            // Generate and Cache OTP (valid for 5 minutes)
-            string otp = _security.GenerateOtp();
-            _cache.Set("AdminOTP", otp, TimeSpan.FromMinutes(5));
+            if (!success)
+                return Unauthorized(new { message = "Authentication failed. Check credentials or handshake." });
 
-            await _mail.SendOtpEmailAsync(otp);
-
-            return Ok(new { message = "OTP sent to your professional mail." });
+            return Ok(new { message = "Credentials verified. OTP has been sent to your email." });
         }
 
-        // STAGE 2: Verification
         [HttpPost("verify")]
-        public IActionResult Verify([FromBody] string userOtp)
+        public async Task<IActionResult> Verify([FromBody] VerifyRequest request)
         {
-            if (_cache.TryGetValue("AdminOTP", out string? cachedOtp) && cachedOtp == userOtp)
-            {
-                _cache.Remove("AdminOTP"); // Clear OTP after use
+            // The service checks the cache for the OTP and returns a JWT if valid.
+            var token = await _auth.CompleteLoginAsync(request.Username, request.Otp);
 
-                string token = _security.GenerateJwtToken("HimanshuSahu");
-                return Ok(new { token });
-            }
+            if (string.IsNullOrEmpty(token))
+                return Unauthorized(new { message = "Invalid or expired OTP." });
 
-            return Unauthorized("Invalid or expired OTP.");
+            return Ok(new { token });
+        }
+
+        [HttpPost("change-password")]
+        public async Task<IActionResult> ChangePassword([FromBody] ChangePasswordRequest request)
+        {
+            var success = await _auth.ChangePasswordAsync(request.Username, request.OldPassword, request.NewPassword);
+
+            if (!success)
+                return BadRequest(new { message = "Could not change password. Verify your current password." });
+
+            return Ok(new { message = "Password updated successfully." });
         }
     }
+
+    // (DTOs)
+    public record LoginRequest(string Username, string Password);
+    public record VerifyRequest(string Username, string Otp);
+    public record ChangePasswordRequest(string Username, string OldPassword, string NewPassword);
 }

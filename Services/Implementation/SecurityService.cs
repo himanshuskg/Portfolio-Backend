@@ -6,7 +6,7 @@ using System.Security.Claims;
 using System.Security.Cryptography;
 using System.Text;
 
-namespace Portfolio.Api.Services
+namespace Portfolio.Api.Services.Implementation
 {
     public class SecurityService
     {
