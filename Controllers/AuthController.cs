@@ -21,18 +21,17 @@ namespace Portfolio.Api.Controllers
 
         // STAGE 1: The Challenge
         // React sends an HMAC signature of the word "login" + timestamp
-        [HttpPost("challenge")]
+        [HttpPost("login")]
         public async Task<IActionResult> Login([FromHeader(Name = "X-HMAC-Signature")] string signature, [FromBody] string payload)
         {
-            // 1. Verify HMAC (Is it really my React app?)
+            // Verify HMAC
             if (!_security.VerifyHmacSignature(payload, signature))
                 return Unauthorized("Invalid HMAC Handshake");
 
-            // 2. Generate and Cache OTP (valid for 5 minutes)
+            // Generate and Cache OTP (valid for 5 minutes)
             string otp = _security.GenerateOtp();
             _cache.Set("AdminOTP", otp, TimeSpan.FromMinutes(5));
 
-            // 3. Send via mail
             await _mail.SendOtpEmailAsync(otp);
 
             return Ok(new { message = "OTP sent to your professional mail." });

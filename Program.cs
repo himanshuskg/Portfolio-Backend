@@ -10,11 +10,34 @@ using Serilog;
 using System.Text;
 
 var builder = WebApplication.CreateBuilder(args);
+
+// 1. Logging Configuration 
+Log.Logger = new LoggerConfiguration()
+   .ReadFrom.Configuration(builder.Configuration) // Better to pull from appsettings.json
+   .WriteTo.Console().
+    WriteTo.File("logs/portfolio-log.txt",
+        fileSizeLimitBytes: 10 * 1024 * 1024, // 10MB limit
+        rollOnFileSizeLimit: true,
+        retainedFileCountLimit: 3)
+    .CreateLogger();
+
+builder.Host.UseSerilog();
+
+// 2. Database & Core Services
+builder.Services.AddDbContext<AppDbContext>(options => options.UseSqlServer(builder.Configuration.GetConnectionString("DefaultConnection")));
+
 builder.Services.AddMemoryCache();
-builder.Services.AddDbContext<AppDbContext>(options =>options.UseSqlite(builder.Configuration.GetConnectionString("DefaultConnection")));
-builder.Services.Configure<SmtpSettings>(builder.Configuration.GetSection("SmtpSettings")); builder.Services.Configure<SecuritySettings>(builder.Configuration.GetSection("Security"));
+builder.Services.AddControllers();
+builder.Services.AddEndpointsApiExplorer();
+builder.Services.AddSwaggerGen();
+
+// 3. Security Settings & DI
+builder.Services.Configure<SmtpSettings>(builder.Configuration.GetSection("SmtpSettings"));
+builder.Services.Configure<SecuritySettings>(builder.Configuration.GetSection("Security"));
+
 var securitySettings = builder.Configuration.GetSection("Security").Get<SecuritySettings>();
 
+// 4. Authentication (JWT)
 builder.Services.AddAuthentication(options => {
     options.DefaultAuthenticateScheme = JwtBearerDefaults.AuthenticationScheme;
     options.DefaultChallengeScheme = JwtBearerDefaults.AuthenticationScheme;
@@ -30,76 +53,78 @@ builder.Services.AddAuthentication(options => {
         IssuerSigningKey = new SymmetricSecurityKey(Encoding.UTF8.GetBytes(securitySettings.JwtKey))
     };
 });
-builder.Services.AddScoped<SecurityService>();
-builder.Services.AddScoped<MailService>();
-builder.Services.AddControllers();
-// Learn more about configuring OpenAPI at https://aka.ms/aspnet/openapi
-builder.Services.AddOpenApi();
-// Add to Services
-builder.Services.AddExceptionHandler<GlobalExceptionHandler>();
-builder.Services.AddProblemDetails();
-builder.Services.AddCors(options =>
-{
-    options.AddPolicy("AllowPolicy", policy =>
-    {
-        policy.WithOrigins("http://localhost:3000") // Your React URL
+
+// 5. CORS Policy (Crucial for Decoupled Apps)
+builder.Services.AddCors(options => {
+    options.AddPolicy("DevPolicy", policy => {
+        policy.WithOrigins("http://localhost:5173", "http://localhost:3000") // Vite & CRA ports
               .AllowAnyMethod()
               .AllowAnyHeader()
-              .WithExposedHeaders("X-HMAC-Signature"); // Allow React to see/send this header
+              .AllowCredentials() // Required if sending cookies/auth headers
+              .WithExposedHeaders("X-HMAC-Signature");
     });
 });
 
-Log.Logger = new LoggerConfiguration()
-    .WriteTo.Console()
-    .WriteTo.File("logs/portfolio-log.txt",
-        fileSizeLimitBytes: 10 * 1024 * 1024, // 10MB limit
-        rollOnFileSizeLimit: true,            
-        retainedFileCountLimit: 3)            
-    .CreateLogger();
-builder.Host.UseSerilog();
-builder.Logging.ClearProviders();
-builder.Logging.AddSerilog();
+builder.Services.AddScoped<SecurityService>();
+builder.Services.AddScoped<MailService>();
+builder.Services.AddExceptionHandler<GlobalExceptionHandler>();
+builder.Services.AddProblemDetails();
+
 var app = builder.Build();
+
+// --- MIDDLEWARE PIPELINE ORDER (DO NOT CHANGE) ---
 app.UseExceptionHandler();
-app.UseCors("AllowPolicy");
-// Configure the HTTP request pipeline.
+
 if (app.Environment.IsDevelopment())
 {
-    app.MapOpenApi();
+    app.UseSwagger();
+    app.UseSwaggerUI();
 }
 
 app.UseHttpsRedirection();
+
+// CORS MUST be after Routing and before Authentication
+app.UseRouting();
+app.UseCors("DevPolicy");
 
 app.UseAuthentication();
 app.UseAuthorization();
 
 app.MapControllers();
+
 using (var scope = app.Services.CreateScope())
 {
     var services = scope.ServiceProvider;
     var context = services.GetRequiredService<AppDbContext>();
+    SeedData(context);
+}
+
+try
+{
+    Log.Information("Cosmos Satellite (API) Online...");
+    app.Run();
+}
+catch (Exception ex)
+{
+    Log.Fatal(ex, "Satellite Crash during startup.");
+}
+finally
+{
+    Log.CloseAndFlush();
+}
+
+// Seeding Method
+void SeedData(AppDbContext context)
+{
     if (!context.Projects.Any())
     {
         context.Projects.Add(new Project
         {
             Title = "Cosmos Tracker",
             ShortDescription = "A .NET tool for space enthusiasts.",
-            TechStack = ".NET, SQLite, React",
+            TechStack = ".NET, SQL Server, React",
             GitHubUrl = "https://github.com/Himanshuskg/"
         });
         context.SaveChanges();
     }
-}
-try
-{
-    Log.Information("Starting the Cosmos Portfolio Backend...");
-    app.Run();
-}
-catch (Exception ex)
-{
-    Log.Fatal(ex, "The application failed to start.");
-}
-finally
-{
-    Log.CloseAndFlush();
 }
