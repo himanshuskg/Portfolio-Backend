@@ -1,4 +1,5 @@
 ﻿using Microsoft.AspNetCore.Mvc;
+using Microsoft.AspNetCore.RateLimiting;
 using Portfolio.Api.Services.Interfaces;
 
 namespace Portfolio.Api.Controllers
@@ -13,23 +14,21 @@ namespace Portfolio.Api.Controllers
         {
             _auth = auth;
         }
-
+        [EnableRateLimiting("authPolicy")]
         [HttpPost("login")]
-        public async Task<IActionResult> Login([FromHeader(Name = "X-HMAC-Signature")] string signature,[FromBody] LoginRequest request)
+        public async Task<IActionResult> Login([FromBody] LoginRequest request)
         {
-            // The service handles HMAC, DB verification, OTP generation, and Email sending.
-            var success = await _auth.InitiateLoginAsync(request.Username, request.Password, signature);
+            var success = await _auth.InitiateLoginAsync(request.Username, request.Password);
 
             if (!success)
                 return Unauthorized(new { message = "Authentication failed. Check credentials or handshake." });
 
             return Ok(new { message = "Credentials verified. OTP has been sent to your email." });
         }
-
+        [EnableRateLimiting("authPolicy")]
         [HttpPost("verify")]
         public async Task<IActionResult> Verify([FromBody] VerifyRequest request)
         {
-            // The service checks the cache for the OTP and returns a JWT if valid.
             var token = await _auth.CompleteLoginAsync(request.Username, request.Otp);
 
             if (string.IsNullOrEmpty(token))
@@ -37,7 +36,7 @@ namespace Portfolio.Api.Controllers
 
             return Ok(new { token });
         }
-
+        [EnableRateLimiting("authPolicy")]
         [HttpPost("change-password")]
         public async Task<IActionResult> ChangePassword([FromBody] ChangePasswordRequest request)
         {

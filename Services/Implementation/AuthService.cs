@@ -1,50 +1,86 @@
 ﻿using Microsoft.AspNetCore.Identity;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.Caching.Memory;
+using Microsoft.Extensions.Options;
+using Microsoft.IdentityModel.Tokens;
+using Portfolio.Api.Configurations;
 using Portfolio.Api.Data;
+using Portfolio.Api.Handlers;
 using Portfolio.Api.Models;
 using Portfolio.Api.Services.Abstractions;
 using Portfolio.Api.Services.Interfaces;
+using System.IdentityModel.Tokens.Jwt;
+using System.Security.Claims;
+using System.Security.Cryptography;
+using System.Text;
 
 namespace Portfolio.Api.Services.Implementation
 {
     public class AuthService : UserCredentialBase, IAuthService
     {
         private readonly AppDbContext _context;
-        private readonly SecurityService _security;
+        private readonly SecuritySettings _securitySettings;
         private readonly IMemoryCache _cache;
         private readonly MailService _mail;
         private readonly PasswordHasher<User> _hasher;
 
-        public AuthService(AppDbContext context, SecurityService security, IMemoryCache cache, MailService mail)
+        public AuthService(AppDbContext context, IMemoryCache cache, MailService mail, IOptions<SecuritySettings> options)
         {
             _context = context;
-            _security = security;
             _cache = cache;
             _mail = mail;
             _hasher = new PasswordHasher<User>();
+            _securitySettings = options.Value;
         }
 
-        // STAGE 1: Using the private helper to verify credentials
-        public async Task<bool> InitiateLoginAsync(string username, string password, string receivedSignature)
+        public async Task<bool> InitiateLoginAsync(string username, string password)
         {
-            // 1. Technical Handshake first
-            string payload = $"{username}{password}";
-            if (!_security.VerifyHmacSignature(payload, receivedSignature)) return false;
+            string attemptKey = $"pwd_attempts_{username}";
+            string lockKey = $"pwd_lock_{username}";
 
-            // 2. Use our Private Helper for DB/Hash check
-            var user = await GetVerifiedUserAsync(username, password);
-            if (user == null) return false;
+            // 10 Check if account is locked
+            if (_cache.TryGetValue(lockKey, out _))
+                throw new AccountLockedException("Too many failed login attempts.");
 
-            // 3. Flow Logic
-            string otp = _security.GenerateOtp();
-            _cache.Set($"OTP_{username}", otp, TimeSpan.FromMinutes(5));
-            await _mail.SendOtpEmailAsync(otp);
+            var user = await _context.Users.FirstOrDefaultAsync(u => u.Username == username);
 
-            return true;
+            bool passwordValid = false;
+
+            if (user != null)
+            {
+                var result = _hasher.VerifyHashedPassword(user, user.PasswordHash, password);
+                passwordValid = result == PasswordVerificationResult.Success;
+            }
+
+            if (passwordValid)
+            {
+                _cache.Remove(attemptKey);// Reset attempts on success
+                string otp = GenerateOtp();
+                _cache.Set($"OTP_{username}", otp, TimeSpan.FromMinutes(5));
+                await _mail.SendOtpEmailAsync(otp);
+
+                return true;
+            }
+            else
+            {
+                // Increment attempts EVEN IF user not found
+                int attempts = _cache.Get<int?>(attemptKey) ?? 0;
+                attempts++;
+
+                if (attempts >= 5)
+                {
+                    _cache.Set(lockKey, true, TimeSpan.FromMinutes(10));
+                    _cache.Remove(attemptKey);
+
+                    throw new AccountLockedException("Too many failed login attempts.");
+                }
+
+                _cache.Set(attemptKey, attempts, TimeSpan.FromMinutes(10));
+
+                return false;
+            }
         }
 
-        // CHANGE PASSWORD: Also uses the private helper
         public async Task<bool> ChangePasswordAsync(string username, string oldPassword, string newPassword)
         {
             var user = await GetVerifiedUserAsync(username, password: oldPassword);
@@ -58,15 +94,48 @@ namespace Portfolio.Api.Services.Implementation
         public async Task<string?> CompleteLoginAsync(string username, string userOtp)
         {
             string cacheKey = $"OTP_{username}";
-            if (_cache.TryGetValue(cacheKey, out string? cachedOtp) && cachedOtp == userOtp)
+            string attemptKey = $"otp_attempts_{username}";
+            string lockKey = $"otp_lock_{username}";
+
+            // Check if user is locked out (10-minute penalty)
+            if (_cache.TryGetValue(lockKey, out _))
             {
-                _cache.Remove(cacheKey);
-                return _security.GenerateJwtToken(username);
+                throw new AccountLockedException("Too many failed OTP attempts. Account locked for 10 minutes.");
             }
-            return null;
+
+            // Get current OTP from cache
+            if (!_cache.TryGetValue(cacheKey, out string? cachedOtp))
+            {
+                return null; // OTP expired or never generated
+            }
+            
+            if (cachedOtp == userOtp)// Verify OTP logic
+            {
+                _cache.Remove(cacheKey);// Success: Clear OTP and Attempts
+                _cache.Remove(attemptKey);
+                return GenerateJwtToken(username);
+            }
+            else
+            {
+                
+                int attempts = _cache.Get<int?>(attemptKey) ?? 0;// Failure: Increment Attempts
+                attempts++;
+
+                if (attempts >= 5)
+                {
+                    _cache.Set(lockKey, true, TimeSpan.FromMinutes(10));// Lock for 10 minutes
+                    _cache.Remove(attemptKey);
+                    _cache.Remove(cacheKey); // Optional: kill the OTP on lockout
+                }
+                else
+                {
+                    _cache.Set(attemptKey, attempts, TimeSpan.FromMinutes(5));// Update attempts (valid for 5 mins)
+                }
+                return null;
+            }
         }
 
-        // --- PRIVATE HELPER (The "DRY" logic) ---
+        #region Private Methods
         private async Task<User?> GetVerifiedUserAsync(string username, string password)
         {
             var user = await _context.Users.FirstOrDefaultAsync(u => u.Username == username);
@@ -76,5 +145,33 @@ namespace Portfolio.Api.Services.Implementation
 
             return result == PasswordVerificationResult.Success ? user : null;
         }
+
+        private string GenerateJwtToken(string username)
+        {
+            var securityKey = new SymmetricSecurityKey(Encoding.UTF8.GetBytes(_securitySettings.JwtKey));
+            var credentials = new SigningCredentials(securityKey, SecurityAlgorithms.HmacSha256);
+
+            var claims = new[]
+            {
+                new Claim(JwtRegisteredClaimNames.Sub, username),
+                new Claim(JwtRegisteredClaimNames.Jti, Guid.NewGuid().ToString()),
+                new Claim(ClaimTypes.Role, "Admin"),
+                new Claim("dev", "Himanshu")
+            };
+
+            var token = new JwtSecurityToken(
+                issuer: _securitySettings.Issuer,
+                audience: _securitySettings.Audience,
+                claims: claims,
+                expires: DateTime.UtcNow.AddHours(1), 
+                signingCredentials: credentials);
+
+            return new JwtSecurityTokenHandler().WriteToken(token);
+        }
+        private string GenerateOtp()
+        {
+            return RandomNumberGenerator.GetInt32(100000, 999999).ToString();
+        }
+        #endregion
     }
 }

@@ -18,17 +18,14 @@ namespace Portfolio.Api.Controllers
             _context = context;
         }
 
-        // GET: api/projects (PUBLIC)
         [HttpGet]
         public async Task<ActionResult<IEnumerable<ProjectReadDto>>> GetProjects()
         {
             var projects = await _context.Projects.ToListAsync();
-
-            // Map Model -> DTO
             return Ok(projects.Select(p => MapToReadDto(p)));
         }
 
-        [Authorize(Roles = "admin")]
+        [Authorize(Roles = "Admin")]
         [HttpPost]
         public async Task<ActionResult<ProjectReadDto>> CreateProject(ProjectCreateDto dto)
         {
@@ -51,8 +48,7 @@ namespace Portfolio.Api.Controllers
             return CreatedAtAction(nameof(GetProjects), new { id = project.Id }, MapToReadDto(project));
         }
 
-        // DELETE: api/projects/5 (SECURE)
-        [Authorize(Roles = "admin")]
+        [Authorize(Roles = "Admin")]
         [HttpDelete("{id}")]
         public async Task<IActionResult> DeleteProject(int id)
         {
@@ -65,7 +61,7 @@ namespace Portfolio.Api.Controllers
             return NoContent();
         }
 
-        // Helper Method for Mapping (Keeps code clean)
+        // Helper Method for Mapping
         private static ProjectReadDto MapToReadDto(Project p) => new ProjectReadDto
         {
             Id = p.Id,

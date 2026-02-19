@@ -4,27 +4,24 @@ using Microsoft.IdentityModel.Tokens;
 using Portfolio.Api.Configurations;
 using Portfolio.Api.Data;
 using Portfolio.Api.Handlers;
-using Portfolio.Api.Models;
 using Portfolio.Api.Services.Implementation;
 using Portfolio.Api.Services.Interfaces;
 using Serilog;
 using System.Text;
+using System.Threading.RateLimiting;
 
 var builder = WebApplication.CreateBuilder(args);
 
-// 1. Logging Configuration 
-Log.Logger = new LoggerConfiguration()
-   .ReadFrom.Configuration(builder.Configuration) // Better to pull from appsettings.json
-   .WriteTo.Console().
-    WriteTo.File("logs/portfolio-log.txt",
-        fileSizeLimitBytes: 10 * 1024 * 1024, // 10MB limit
-        rollOnFileSizeLimit: true,
-        retainedFileCountLimit: 3)
-    .CreateLogger();
-
+// Logging Configuration 
+Log.Logger = new LoggerConfiguration().ReadFrom.Configuration(builder.Configuration)
+                                      .WriteTo.Console()
+                                      .WriteTo.File("logs/portfolio-log.txt", fileSizeLimitBytes: 10 * 1024 * 1024, // 10MB
+                                                                             rollOnFileSizeLimit: true,
+                                                                             retainedFileCountLimit: 3)
+                                      .CreateLogger();
 builder.Host.UseSerilog();
 
-// 2. Database & Core Services
+// Database & Core Services
 builder.Services.AddDbContext<AppDbContext>(options => options.UseSqlServer(builder.Configuration.GetConnectionString("DefaultConnection")));
 
 builder.Services.AddMemoryCache();
@@ -32,13 +29,39 @@ builder.Services.AddControllers();
 builder.Services.AddEndpointsApiExplorer();
 builder.Services.AddSwaggerGen();
 
-// 3. Security Settings & DI
+// Security Settings & DI
 builder.Services.Configure<SmtpSettings>(builder.Configuration.GetSection("SmtpSettings"));
 builder.Services.Configure<SecuritySettings>(builder.Configuration.GetSection("SecuritySettings"));
 
 var securitySettings = builder.Configuration.GetSection("SecuritySettings").Get<SecuritySettings>();
 
-// 4. Authentication (JWT)
+// Rate limiting
+builder.Services.AddRateLimiter(options =>
+{
+    options.AddPolicy("authPolicy", httpContext =>
+        RateLimitPartition.GetFixedWindowLimiter(
+            partitionKey: httpContext.Connection.RemoteIpAddress?.ToString() ?? "anonymous",
+            factory: partition => new FixedWindowRateLimiterOptions
+            {
+                AutoReplenishment = true,
+                PermitLimit = 5,
+                Window = TimeSpan.FromMinutes(1),
+                QueueLimit = 0
+            }));
+    // Policy for Contact/Feedback (3 requests per 10 minutes)
+    options.AddPolicy("fixed", httpContext =>
+        RateLimitPartition.GetFixedWindowLimiter(
+            partitionKey: httpContext.Connection.RemoteIpAddress?.ToString() ?? "anonymous",
+            factory: partition => new FixedWindowRateLimiterOptions
+            {
+                AutoReplenishment = true,
+                PermitLimit = 3,
+                Window = TimeSpan.FromMinutes(10),
+                QueueLimit = 0
+            }));
+    options.RejectionStatusCode = StatusCodes.Status429TooManyRequests;
+});
+// Authentication
 builder.Services.AddAuthentication(options => {
     options.DefaultAuthenticateScheme = JwtBearerDefaults.AuthenticationScheme;
     options.DefaultChallengeScheme = JwtBearerDefaults.AuthenticationScheme;
@@ -56,42 +79,35 @@ builder.Services.AddAuthentication(options => {
     };
 }); 
 builder.Services.AddAuthorization();
-// 5. CORS Policy (Crucial for Decoupled Apps)
+// CORS Policy 
 builder.Services.AddCors(options => {
     options.AddPolicy("DevPolicy", policy => {
         policy.WithOrigins("http://localhost:5173", "http://localhost:3000") // Vite & CRA ports
               .AllowAnyMethod()
               .AllowAnyHeader()
-              .AllowCredentials() // Required if sending cookies/auth headers
-              .WithExposedHeaders("X-HMAC-Signature");
+              .AllowCredentials(); // Required if sending cookies/auth headers
     });
 });
 builder.Services.AddScoped<IAuthService, AuthService>();
-builder.Services.AddScoped<SecurityService>();
 builder.Services.AddScoped<MailService>();
 builder.Services.AddExceptionHandler<GlobalExceptionHandler>();
 builder.Services.AddProblemDetails();
 
 var app = builder.Build();
 
-// --- MIDDLEWARE PIPELINE ORDER (DO NOT CHANGE) ---
+// Middleware Order Matters
 app.UseExceptionHandler();
-
 if (app.Environment.IsDevelopment())
 {
     app.UseSwagger();
     app.UseSwaggerUI();
 }
-
 app.UseHttpsRedirection();
-
-// CORS MUST be after Routing and before Authentication
 app.UseRouting();
 app.UseCors("DevPolicy");
-
+app.UseRateLimiter();
 app.UseAuthentication();
 app.UseAuthorization();
-
 app.MapControllers();
 
 using (var scope = app.Services.CreateScope())
